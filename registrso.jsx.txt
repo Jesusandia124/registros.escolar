@@ -1,0 +1,788 @@
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+
+// --- Dependencias de Firebase ---
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from 'firebase/auth';
+import { getFirestore, doc, getDoc, addDoc, setDoc, updateDoc, onSnapshot, collection, query, orderBy, where, getDocs, serverTimestamp, runTransaction, deleteDoc } from 'firebase/firestore';
+
+// --- Dependencias externas requeridas ---
+// Nota: En un entorno real, necesitarías instalar 'react-qr-code', 'html2canvas'.
+// Asumimos que están disponibles o que la plataforma proporciona un polyfill/import.
+
+// Simulación de importación de react-qr-code (para QR)
+const QRCode = ({ value, size = 128, bgColor = "#ffffff", fgColor = "#000000" }) => {
+  // Implementación simple de placeholder o asumimos que la librería existe.
+  // Para este entorno, si la librería no está disponible, se mostrará un placeholder.
+  return (
+    <div className="p-2 bg-white rounded-lg shadow-inner flex justify-center items-center" style={{ width: size, height: size }}>
+      {/* Usaremos un SVG básico si no podemos importar la librería real */}
+      <svg viewBox="0 0 32 32" width={size * 0.8} height={size * 0.8} fill={fgColor}>
+        <rect width="100%" height="100%" fill={bgColor} />
+        <rect x="0" y="0" width="10" height="10" fill={fgColor} />
+        <rect x="22" y="0" width="10" height="10" fill={fgColor} />
+        <rect x="0" y="22" width="10" height="10" fill={fgColor} />
+        <text x="16" y="18" fontSize="6" textAnchor="middle" fill={fgColor}>QR CODE</text>
+      </svg>
+    </div>
+  );
+};
+
+// Simulación de html2canvas (para descarga PNG)
+const html2canvas = (element) => {
+  return new Promise((resolve) => {
+    // Simulación: crea un canvas simple con el ID del elemento
+    const canvas = document.createElement('canvas');
+    canvas.width = 400;
+    canvas.height = 600;
+    const ctx = canvas.getContext('2d');
+    
+    // Obtener el tipo de invitado del elemento
+    const typeElement = element.querySelector('[data-type]');
+    const guestType = typeElement ? typeElement.getAttribute('data-type') : 'INVITADO';
+    
+    // Dibujar fondo según el tipo
+    ctx.fillStyle = guestType === 'PROMOCIONADO' ? '#0A0A0A' : '#1F2937';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    
+    // Dibujar texto
+    ctx.fillStyle = 'white';
+    ctx.font = '24px Inter, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('Tarjeta Generada', canvas.width / 2, canvas.height / 2);
+    
+    // Simular toDataURL
+    canvas.toDataURL = () => "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADfwGH3nJbAAAAAElFTkSuQmCC"; // Placeholder de 1x1 blanco
+    
+    resolve(canvas);
+  });
+};
+
+// jsQR (para Escaner - asumo que se cargaría vía CDN o import externo)
+// Para el entorno Canvas, usaremos una simulación de escaneo simple.
+
+
+// --- CONFIGURACIÓN DE FIREBASE ---
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'event-manager-app';
+const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+let firebaseApp, db, auth;
+
+try {
+    firebaseApp = initializeApp(firebaseConfig);
+    db = getFirestore(firebaseApp);
+    auth = getAuth(firebaseApp);
+    // Establecer el nivel de depuración (opcional)
+    // setLogLevel('Debug');
+} catch (error) {
+    console.error("Error al inicializar Firebase:", error);
+}
+
+// --- CONSTANTES ---
+const GUEST_COLLECTION_PATH = `/artifacts/${appId}/public/data/invitados`;
+const PROMOCIONADO_COLOR = "bg-yellow-600 text-yellow-100 border-yellow-400"; // Dorado
+const INVITADO_COLOR = "bg-gray-700 text-gray-200 border-gray-500"; // Gris elegante
+
+// --- UTILITIES ---
+const generateUniqueId = () => Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15);
+
+
+// --- TIPOS DE COMPONENTES ---
+
+// 1. Componente Tarjeta de Invitado (GuestCard)
+const GuestCard = React.forwardRef(({ guest }, ref) => {
+    const isPromocionado = guest.tipo_invitado === 'PROMOCIONADO';
+    const borderColor = isPromocionado ? 'border-yellow-400' : 'border-gray-500';
+    const textColor = isPromocionado ? 'text-yellow-400' : 'text-gray-200';
+    const bgColor = 'bg-[#0A0A0A]'; // Negro elegante
+
+    // El contenido del QR es el ID único del invitado
+    const qrValue = guest.id;
+
+    return (
+        <div 
+            ref={ref}
+            id={`card-${guest.id}`}
+            data-type={guest.tipo_invitado}
+            className={`w-full max-w-sm mx-auto shadow-2xl p-6 rounded-3xl ${bgColor} border-4 ${borderColor} transform transition duration-500 hover:scale-[1.02]`}
+            style={{ fontFamily: 'Poppins, sans-serif' }}
+        >
+            <header className="text-center mb-4">
+                <h2 className={`text-3xl font-extrabold tracking-widest uppercase ${textColor}`}>
+                    {guest.tipo_invitado}
+                </h2>
+                <div className="h-1 w-1/3 mx-auto mt-2" style={{ backgroundColor: isPromocionado ? '#D4AF37' : '#64748B' }}></div>
+            </header>
+
+            <div className="text-center my-8">
+                <p className="text-4xl font-bold text-white leading-snug">
+                    {guest.nombre_completo}
+                </p>
+                {guest.dni && (
+                    <p className="text-sm text-gray-400 mt-2">DNI/ID: {guest.dni}</p>
+                )}
+            </div>
+
+            <footer className="flex justify-center mt-6">
+                <QRCode value={qrValue} size={150} fgColor={isPromocionado ? '#D4AF37' : '#FFFFFF'} />
+            </footer>
+            
+            {guest.ingresado && (
+                <div className="absolute top-0 left-0 right-0 bottom-0 flex items-center justify-center bg-green-900/90 rounded-3xl">
+                    <p className="text-white text-3xl font-bold rotate-12">INGRESÓ</p>
+                </div>
+            )}
+        </div>
+    );
+});
+
+
+// 2. Página de Tarjetas (CardsPage)
+const CardsPage = ({ guests, db }) => {
+    const cardRefs = guests.reduce((acc, guest) => {
+        acc[guest.id] = React.createRef();
+        return acc;
+    }, {});
+
+    const downloadCard = useCallback(async (guestId) => {
+        const input = cardRefs[guestId].current;
+        if (!input) return console.error("Elemento de tarjeta no encontrado para descargar.");
+
+        try {
+            // Usamos html2canvas para convertir el DOM en un canvas y luego descargarlo como PNG
+            const canvas = await html2canvas(input, {
+                scale: 2, // Mejor resolución
+                backgroundColor: null, // Para mantener la transparencia si es necesario
+                useCORS: true,
+                logging: true
+            });
+
+            const imgData = canvas.toDataURL('image/png');
+            const link = document.createElement('a');
+            link.href = imgData;
+            link.download = `Tarjeta_Invitado_${guestId}.png`;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+        } catch (error) {
+            console.error("Error al generar la imagen:", error);
+            // Reemplazo de alert por console.error
+            console.error("Error al descargar la tarjeta. Revisa la consola.");
+        }
+    }, [cardRefs]);
+
+    return (
+        <div className="p-4 md:p-8">
+            <h1 className="text-3xl font-extrabold mb-6 text-[#0A0A0A]">Tarjetas de Acceso Generadas</h1>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
+                {guests.map((guest) => (
+                    <div key={guest.id} className="relative p-2 bg-white rounded-xl shadow-lg">
+                        <GuestCard guest={guest} ref={cardRefs[guest.id]} />
+                        <div className="mt-4 flex justify-center space-x-2">
+                            <button
+                                onClick={() => downloadCard(guest.id)}
+                                className="w-full bg-[#0A0A0A] hover:bg-[#64748B] text-white font-semibold py-2 rounded-lg transition duration-200"
+                            >
+                                Descargar PNG
+                            </button>
+                        </div>
+                    </div>
+                ))}
+            </div>
+        </div>
+    );
+};
+
+// 3. Página de Scanner (Wachiman Mode)
+const ScannerPage = ({ db }) => {
+    const [qrValue, setQrValue] = useState('');
+    const [guestData, setGuestData] = useState(null);
+    const [scanMessage, setScanMessage] = useState('Escaneando QR...');
+    const [isLoading, setIsLoading] = useState(false);
+
+    // Función para buscar invitado por ID (contenido del QR)
+    const fetchGuestById = useCallback(async (id) => {
+        if (!id) return;
+        setIsLoading(true);
+        try {
+            const guestRef = doc(db, GUEST_COLLECTION_PATH, id);
+            const guestSnap = await getDoc(guestRef);
+            
+            if (guestSnap.exists()) {
+                const data = { id: guestSnap.id, ...guestSnap.data() };
+                setGuestData(data);
+                setScanMessage(`Invitado encontrado: ${data.nombre_completo}`);
+            } else {
+                setGuestData(null);
+                setScanMessage('Invitado no registrado (QR inválido para este evento).');
+            }
+        } catch (error) {
+            console.error("Error fetching guest:", error);
+            setScanMessage('Error al consultar la base de datos.');
+        } finally {
+            setIsLoading(false);
+        }
+    }, [db]);
+
+    useEffect(() => {
+        // En un entorno real, aquí inicializarías el lector de cámara.
+        // Simularemos el escaneo con un input al que se pega el QR.
+        if (qrValue) {
+            fetchGuestById(qrValue);
+        }
+    }, [qrValue, fetchGuestById]);
+
+    const handleCheckIn = async () => {
+        if (!guestData || guestData.ingresado) return;
+        
+        try {
+            await runTransaction(db, async (transaction) => {
+                const guestRef = doc(db, GUEST_COLLECTION_PATH, guestData.id);
+                const guestSnap = await transaction.get(guestRef);
+
+                if (!guestSnap.exists()) {
+                    throw new Error("Invitado no existe en la base de datos.");
+                }
+
+                if (guestSnap.data().ingresado) {
+                    throw new Error("El invitado ya ha ingresado.");
+                }
+
+                transaction.update(guestRef, {
+                    ingresado: true,
+                    fecha_ingreso: serverTimestamp()
+                });
+            });
+
+            setScanMessage(`¡${guestData.nombre_completo} ha ingresado con éxito!`);
+            setGuestData(prev => ({ ...prev, ingresado: true })); // Actualización local inmediata
+        } catch (error) {
+            console.error("Error al marcar ingreso:", error);
+            setScanMessage(`Error: ${error.message}`);
+        }
+    };
+    
+    // Contenido del scanner
+    const renderGuestInfo = () => {
+        if (isLoading) return <p className="text-[#64748B]">Cargando...</p>;
+        if (!guestData) return <p className="text-red-500 font-bold">{scanMessage}</p>;
+
+        const isPromocionado = guestData.tipo_invitado === 'PROMOCIONADO';
+        
+        return (
+            <div className="bg-white p-6 rounded-xl shadow-lg w-full max-w-md mx-auto">
+                <div className="text-center mb-4">
+                    <p className={`text-lg font-semibold ${isPromocionado ? 'text-yellow-600' : 'text-gray-700'}`}>ESTADO DE INVITADO</p>
+                    <h2 className={`text-4xl font-extrabold ${isPromocionado ? 'text-yellow-600' : 'text-gray-700'}`}>
+                        {guestData.tipo_invitado}
+                    </h2>
+                </div>
+                
+                <hr className="mb-4"/>
+
+                <p className="text-2xl font-bold text-[#0A0A0A] mb-2">{guestData.nombre_completo}</p>
+                <p className="text-sm text-[#64748B] mb-4">QR ID: {guestData.id}</p>
+
+                <div className="p-3 rounded-lg text-center font-bold text-lg mb-4"
+                     style={{ backgroundColor: guestData.ingresado ? '#FEE2E2' : '#D1FAE5', color: guestData.ingresado ? '#DC2626' : '#047857' }}>
+                    {guestData.ingresado ? 'YA INGRESÓ ANTERIORMENTE' : 'ACCESO PENDIENTE'}
+                </div>
+
+                {!guestData.ingresado ? (
+                    <button
+                        onClick={handleCheckIn}
+                        className="w-full bg-green-600 hover:bg-green-700 text-white font-bold py-3 rounded-xl transition duration-200 shadow-md"
+                    >
+                        ✔ Marcar como Ingresado
+                    </button>
+                ) : (
+                    <button
+                        disabled
+                        className="w-full bg-gray-400 text-white font-bold py-3 rounded-xl cursor-not-allowed"
+                    >
+                        Ingreso Registrado el: {guestData.fecha_ingreso ? new Date(guestData.fecha_ingreso.seconds * 1000).toLocaleTimeString() : 'N/A'}
+                    </button>
+                )}
+            </div>
+        );
+    };
+
+    return (
+        <div className="p-4 md:p-8 min-h-screen flex flex-col items-center bg-[#F8FAFC]">
+            <h1 className="text-4xl font-extrabold mb-8 text-[#0A0A0A]">Modo Wachiman / Verificación QR</h1>
+            
+            {/* SIMULACIÓN DE ESCÁNER */}
+            <div className="w-full max-w-md bg-white p-6 rounded-xl shadow-2xl mb-8">
+                <p className="text-sm text-red-500 font-semibold mb-3">
+                    [ATENCIÓN] En este entorno, el escaneo de cámara está simulado.
+                    Pega el QR ID del invitado (e.g., el ID '1' o '2') en el campo.
+                </p>
+                <input
+                    type="text"
+                    placeholder="Pega el QR ID aquí para verificar"
+                    value={qrValue}
+                    onChange={(e) => {
+                        setQrValue(e.target.value);
+                        setGuestData(null); // Resetear datos al cambiar
+                        setScanMessage('Verificando...');
+                    }}
+                    className="w-full p-3 border border-gray-300 rounded-lg focus:ring-[#D4AF37] focus:border-[#D4AF37] mb-4 text-[#0A0A0A]"
+                />
+            </div>
+            
+            {renderGuestInfo()}
+        </div>
+    );
+};
+
+
+// 4. Dashboard del Administrador
+const Dashboard = ({ guests, db, setRoute }) => {
+    const [searchTerm, setSearchTerm] = useState('');
+    const [newGuestName, setNewGuestName] = useState('');
+    const [newGuestType, setNewGuestType] = useState('INVITADO');
+    const [newGuestDni, setNewGuestDni] = useState('');
+    const [guestToDelete, setGuestToDelete] = useState(null); // Nuevo estado para la confirmación de eliminación
+
+    // Filtrar invitados
+    const filteredGuests = useMemo(() => {
+        const lowerCaseSearch = searchTerm.toLowerCase();
+        return guests.filter(guest => 
+            guest.nombre_completo.toLowerCase().includes(lowerCaseSearch) ||
+            (guest.dni && guest.dni.toLowerCase().includes(lowerCaseSearch)) ||
+            (guest.id && guest.id.toLowerCase().includes(lowerCaseSearch))
+        );
+    }, [guests, searchTerm]);
+
+    // Función para añadir nuevo invitado
+    const handleAddGuest = async (e) => {
+        e.preventDefault();
+        if (!newGuestName.trim()) return;
+
+        const newId = generateUniqueId();
+
+        const newGuest = {
+            id: newId,
+            nombre_completo: newGuestName.trim(),
+            tipo_invitado: newGuestType,
+            qr_code: newId, // El QR code es el ID
+            ingresado: false,
+            fecha_ingreso: null,
+            dni: newGuestDni.trim() || null,
+        };
+
+        try {
+            // Usamos setDoc con el ID específico para que el ID del documento sea el ID del invitado
+            await setDoc(doc(db, GUEST_COLLECTION_PATH, newId), newGuest);
+            setNewGuestName('');
+            setNewGuestDni('');
+            setNewGuestType('INVITADO');
+            // La lista de invitados se actualizará automáticamente gracias al onSnapshot
+        } catch (error) {
+            console.error("Error adding document: ", error);
+            // Reemplazo de alert por console.error
+            console.error("Error al añadir invitado. Revisa la consola.");
+        }
+    };
+    
+    // Función para alternar estado de ingreso (para uso en el dashboard)
+    const toggleIngreso = async (guestId, currentStatus) => {
+        try {
+            const guestRef = doc(db, GUEST_COLLECTION_PATH, guestId);
+            await updateDoc(guestRef, {
+                ingresado: !currentStatus,
+                fecha_ingreso: !currentStatus ? serverTimestamp() : null,
+            });
+        } catch (error) {
+            console.error("Error updating status:", error);
+            // Reemplazo de alert por console.error
+            console.error("Error al actualizar el estado de ingreso.");
+        }
+    }
+
+    // Función para eliminar un invitado (después de la confirmación)
+    const handleDeleteGuest = async (guestId) => {
+        try {
+            await deleteDoc(doc(db, GUEST_COLLECTION_PATH, guestId));
+            setGuestToDelete(null); // Cerrar el modal de confirmación
+            // La lista se actualizará automáticamente via onSnapshot
+        } catch (error) {
+            console.error("Error deleting document: ", error);
+            // Reemplazo de alert por console.error
+            console.error("Error al eliminar el invitado. Revisa la consola.");
+        }
+    };
+
+
+    return (
+        <div className="p-4 md:p-8 min-h-screen bg-[#F8FAFC]">
+            {/* Confirmation Modal (Simple) */}
+            {guestToDelete && (
+                <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+                    <div className="bg-white p-6 rounded-xl shadow-2xl max-w-sm w-full">
+                        <h3 className="text-xl font-bold text-red-600 mb-4">Confirmar Eliminación</h3>
+                        <p className="text-gray-700 mb-6">
+                            ¿Estás seguro de que quieres eliminar a <span className="font-semibold">{guestToDelete.nombre_completo}</span>? Esta acción es irreversible y eliminará la tarjeta QR asociada.
+                        </p>
+                        <div className="flex justify-end space-x-3">
+                            <button
+                                onClick={() => setGuestToDelete(null)}
+                                className="px-4 py-2 bg-gray-200 text-gray-800 rounded-lg hover:bg-gray-300 transition"
+                            >
+                                Cancelar
+                            </button>
+                            <button
+                                onClick={() => handleDeleteGuest(guestToDelete.id)}
+                                className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition"
+                            >
+                                Sí, Eliminar
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+            
+            <h1 className="text-3xl font-extrabold mb-6 text-[#0A0A0A]">Panel de Administración del Evento</h1>
+
+            {/* SECCIÓN DE AÑADIR INVITADO */}
+            <div className="bg-white p-6 rounded-xl shadow-lg mb-8 border-t-4 border-[#D4AF37]">
+                <h2 className="text-xl font-bold mb-4 text-[#0A0A0A]">Añadir Nuevo Invitado</h2>
+                <form onSubmit={handleAddGuest} className="grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
+                    <input
+                        type="text"
+                        placeholder="Nombre Completo"
+                        value={newGuestName}
+                        onChange={(e) => setNewGuestName(e.target.value)}
+                        required
+                        className="p-3 border border-gray-300 rounded-lg focus:ring-[#D4AF37] focus:border-[#D4AF37] col-span-1 md:col-span-2 text-[#0A0A0A]"
+                    />
+                    <input
+                        type="text"
+                        placeholder="DNI/ID (Opcional)"
+                        value={newGuestDni}
+                        onChange={(e) => setNewGuestDni(e.target.value)}
+                        className="p-3 border border-gray-300 rounded-lg focus:ring-[#D4AF37] focus:border-[#D4AF37] text-[#0A0A0A]"
+                    />
+                    <select
+                        value={newGuestType}
+                        onChange={(e) => setNewGuestType(e.target.value)}
+                        className="p-3 border border-gray-300 rounded-lg focus:ring-[#D4AF37] focus:border-[#D4AF37] text-[#0A0A0A]"
+                    >
+                        <option value="INVITADO">INVITADO</option>
+                        <option value="PROMOCIONADO">PROMOCIONADO</option>
+                    </select>
+                    <button
+                        type="submit"
+                        className="bg-[#0A0A0A] hover:bg-[#64748B] text-white font-bold py-3 rounded-lg transition duration-200"
+                    >
+                        Generar Tarjeta
+                    </button>
+                </form>
+            </div>
+
+            {/* SECCIÓN DE GESTIÓN Y FILTROS */}
+            <div className="flex flex-col md:flex-row justify-between items-center mb-6 space-y-4 md:space-y-0">
+                <input
+                    type="text"
+                    placeholder="Buscar por Nombre o DNI..."
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                    className="w-full md:w-1/3 p-3 border border-gray-300 rounded-lg focus:ring-[#D4AF37] focus:border-[#D4AF37] text-[#0A0A0A]"
+                />
+                <div className="flex space-x-3 w-full md:w-auto">
+                    <button
+                        onClick={() => setRoute('/tarjetas')}
+                        className="w-1/2 md:w-auto bg-[#D4AF37] hover:bg-yellow-700 text-[#0A0A0A] font-bold py-3 px-6 rounded-lg transition duration-200 shadow-md"
+                    >
+                        Ver Tarjetas ({guests.length})
+                    </button>
+                    <button
+                        onClick={() => setRoute('/scanner')}
+                        className="w-1/2 md:w-auto bg-[#0A0A0A] hover:bg-[#64748B] text-white font-bold py-3 px-6 rounded-lg transition duration-200 shadow-md"
+                    >
+                        Abrir Scanner (Wachiman)
+                    </button>
+                </div>
+            </div>
+
+            {/* LISTA DE INVITADOS */}
+            <div className="bg-white rounded-xl shadow-lg overflow-hidden">
+                <table className="min-w-full divide-y divide-gray-200">
+                    <thead className="bg-gray-50">
+                        <tr>
+                            <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Nombre Completo</th>
+                            <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider hidden sm:table-cell">Tipo</th>
+                            <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider hidden md:table-cell">DNI/ID</th>
+                            <th className="px-6 py-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">Estado</th>
+                            <th className="px-6 py-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">Acciones</th>
+                        </tr>
+                    </thead>
+                    <tbody className="bg-white divide-y divide-gray-200">
+                        {filteredGuests.map((guest) => (
+                            <tr key={guest.id} className="hover:bg-gray-50">
+                                <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-[#0A0A0A]">{guest.nombre_completo}</td>
+                                <td className="px-6 py-4 whitespace-nowrap text-sm hidden sm:table-cell">
+                                    <span className={`px-2 inline-flex text-xs leading-5 font-semibold rounded-full ${guest.tipo_invitado === 'PROMOCIONADO' ? PROMOCIONADO_COLOR : INVITADO_COLOR}`}>
+                                        {guest.tipo_invitado}
+                                    </span>
+                                </td>
+                                <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 hidden md:table-cell">{guest.dni || 'N/A'}</td>
+                                <td className="px-6 py-4 whitespace-nowrap text-sm text-center">
+                                    <span className={`px-2 inline-flex text-xs leading-5 font-semibold rounded-full ${guest.ingresado ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
+                                        {guest.ingresado ? 'INGRESÓ' : 'PENDIENTE'}
+                                    </span>
+                                    {guest.ingresado && guest.fecha_ingreso && (
+                                        <div className="text-xs text-gray-400 mt-1">
+                                            {new Date(guest.fecha_ingreso.seconds * 1000).toLocaleTimeString()}
+                                        </div>
+                                    )}
+                                </td>
+                                <td className="px-6 py-4 whitespace-nowrap text-center text-sm font-medium flex justify-center items-center">
+                                    <button
+                                        onClick={() => toggleIngreso(guest.id, guest.ingresado)}
+                                        className={`p-2 rounded-full text-white transition duration-150 ${guest.ingresado ? 'bg-red-500 hover:bg-red-600' : 'bg-green-500 hover:bg-green-600'}`}
+                                        title={guest.ingresado ? 'Marcar como Pendiente' : 'Marcar como Ingresado'}
+                                    >
+                                        {guest.ingresado ? (
+                                            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                                        ) : (
+                                            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M5 13l4 4L19 7"></path></svg>
+                                        )}
+                                    </button>
+                                    
+                                    {/* Botón de Eliminar */}
+                                    <button
+                                        onClick={() => setGuestToDelete(guest)}
+                                        className="p-2 ml-2 rounded-full text-white transition duration-150 bg-gray-400 hover:bg-red-700"
+                                        title="Eliminar Invitado"
+                                    >
+                                        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>
+                                    </button>
+                                </td>
+                            </tr>
+                        ))}
+                    </tbody>
+                </table>
+                {guests.length === 0 && <p className="p-4 text-center text-gray-500">No hay invitados registrados.</p>}
+            </div>
+        </div>
+    );
+};
+
+// 5. Página de Login
+const LoginPage = ({ setAuthStatus }) => {
+    const [username, setUsername] = useState('');
+    const [password, setPassword] = useState('');
+    const [error, setError] = useState('');
+    
+    // DEFINICIÓN DE CREDENCIALES ADMINISTRADOR
+    const ADMIN_USERNAME = 'jesusandia124';
+    const ADMIN_PASSWORD = 'jesusandia'; // Contraseña actualizada por el usuario
+
+    const handleLogin = (e) => {
+        e.preventDefault();
+        setError('');
+
+        // SIMULACIÓN DE LOGIN ADMINISTRADOR
+        if (username === ADMIN_USERNAME && password === ADMIN_PASSWORD) {
+            setAuthStatus('authenticated');
+        } else {
+            setError(`Credenciales inválidas. Usa ${ADMIN_USERNAME}/${ADMIN_PASSWORD}.`);
+        }
+    };
+
+    return (
+        <div className="min-h-screen flex items-center justify-center bg-[#F8FAFC]">
+            <div className="max-w-md w-full p-8 bg-white rounded-3xl shadow-2xl border-t-4 border-[#D4AF37]">
+                <h2 className="text-4xl font-extrabold text-center text-[#0A0A0A] mb-2">Evento Acceso</h2>
+                <p className="text-center text-[#64748B] mb-8">Panel de Administración Privado</p>
+                
+                <form onSubmit={handleLogin} className="space-y-6">
+                    <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">Usuario</label>
+                        <input
+                            type="text"
+                            value={username}
+                            onChange={(e) => setUsername(e.target.value)}
+                            required
+                            className="w-full p-3 border border-gray-300 rounded-xl focus:ring-[#D4AF37] focus:border-[#D4AF37] text-[#0A0A0A]"
+                            placeholder={ADMIN_USERNAME}
+                        />
+                    </div>
+                    <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">Contraseña</label>
+                        <input
+                            type="password"
+                            value={password}
+                            onChange={(e) => setPassword(e.target.value)}
+                            required
+                            className="w-full p-3 border border-gray-300 rounded-xl focus:ring-[#D4AF37] focus:border-[#D4AF37] text-[#0A0A0A]"
+                            placeholder="••••••••"
+                        />
+                    </div>
+                    {error && (
+                        <p className="text-red-500 text-sm text-center font-medium">{error}</p>
+                    )}
+                    <button
+                        type="submit"
+                        className="w-full bg-[#D4AF37] hover:bg-yellow-700 text-[#0A0A0A] font-extrabold py-3 rounded-xl transition duration-200 shadow-lg"
+                    >
+                        Ingresar
+                    </button>
+                </form>
+            </div>
+        </div>
+    );
+};
+
+// 6. Aplicación Principal
+const App = () => {
+    const [authReady, setAuthReady] = useState(false);
+    const [userId, setUserId] = useState(null);
+    const [authStatus, setAuthStatus] = useState('unauthenticated'); // 'unauthenticated', 'authenticating', 'authenticated'
+    const [guests, setGuests] = useState([]);
+    const [route, setRoute] = useState('/login'); // Routing simple con estado
+
+    // --- 1. Inicialización de Firebase y Auth ---
+    useEffect(() => {
+        if (!auth) return;
+
+        // 1. Manejo de autenticación inicial (Custom Token o Anónimo)
+        const authenticate = async () => {
+            try {
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+            } catch (error) {
+                console.error("Error signing in:", error);
+                // Fallback to anonymous if custom token fails
+                await signInAnonymously(auth);
+            }
+        };
+
+        // 2. Listener de cambio de estado de autenticación
+        const unsubscribe = onAuthStateChanged(auth, (user) => {
+            if (user) {
+                setUserId(user.uid);
+                // No cambiamos el 'authStatus' de la app aquí, solo Firebase auth.
+                // El authStatus 'authenticated' se maneja por el login manual.
+            } else {
+                setUserId(null);
+            }
+            setAuthReady(true);
+        });
+
+        authenticate();
+        return () => unsubscribe();
+    }, []);
+
+    // --- 2. Listener de Firestore para invitados ---
+    useEffect(() => {
+        if (!authReady || !userId || !db) return;
+
+        const guestsQuery = collection(db, GUEST_COLLECTION_PATH);
+
+        const unsubscribe = onSnapshot(guestsQuery, (snapshot) => {
+            const guestsList = snapshot.docs.map(doc => ({
+                id: doc.id,
+                ...doc.data()
+            }));
+            setGuests(guestsList);
+        }, (error) => {
+            console.error("Error fetching guests:", error);
+        });
+
+        return () => unsubscribe();
+    }, [authReady, userId]); // Depende de que Firebase y el usuario estén listos
+
+
+    // --- 3. Renderizado Condicional (Rutas) ---
+    let content;
+
+    if (!authReady) {
+        content = (
+            <div className="min-h-screen flex items-center justify-center text-xl text-[#64748B]">
+                Cargando sistema de seguridad...
+            </div>
+        );
+    } else if (authStatus !== 'authenticated' && route !== '/scanner') {
+        content = <LoginPage setAuthStatus={setAuthStatus} />;
+    } else {
+        // Rutas protegidas (o ruta pública del scanner)
+        switch (route) {
+            case '/dashboard':
+                content = <Dashboard guests={guests} db={db} setRoute={setRoute} />;
+                break;
+            case '/scanner':
+                content = <ScannerPage db={db} />;
+                break;
+            case '/tarjetas':
+                content = <CardsPage guests={guests} db={db} />;
+                break;
+            case '/login':
+                // Redirigir si ya está autenticado y trató de ir a /login
+                setRoute('/dashboard');
+                content = <Dashboard guests={guests} db={db} setRoute={setRoute} />;
+                break;
+            default:
+                setRoute('/dashboard');
+                content = <Dashboard guests={guests} db={db} setRoute={setRoute} />;
+                break;
+        }
+    }
+    
+    // Si está autenticado, siempre muestra el navbar
+    const isAuthenticated = authStatus === 'authenticated';
+
+    return (
+        <div style={{ fontFamily: 'Inter, sans-serif' }} className="min-h-screen bg-[#F8FAFC]">
+            {isAuthenticated && (
+                <nav className="bg-[#0A0A0A] shadow-lg">
+                    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+                        <div className="flex justify-between h-16">
+                            <div className="flex">
+                                <div className="flex-shrink-0 flex items-center text-white font-extrabold text-xl">
+                                    EVENT ACCESS
+                                </div>
+                                <div className="hidden sm:ml-6 sm:flex sm:space-x-8">
+                                    {[
+                                        { path: '/dashboard', name: 'Dashboard' },
+                                        { path: '/scanner', name: 'Scanner' },
+                                        { path: '/tarjetas', name: 'Tarjetas' },
+                                    ].map((item) => (
+                                        <button
+                                            key={item.path}
+                                            onClick={() => setRoute(item.path)}
+                                            className={`inline-flex items-center px-1 pt-1 border-b-2 text-sm font-medium transition duration-150 ${
+                                                route === item.path
+                                                    ? 'border-[#D4AF37] text-white'
+                                                    : 'border-transparent text-gray-300 hover:border-gray-300 hover:text-white'
+                                            }`}
+                                        >
+                                            {item.name}
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                            <div className="flex items-center">
+                                <button
+                                    onClick={() => setAuthStatus('unauthenticated')}
+                                    className="px-3 py-2 text-sm font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 transition duration-150"
+                                >
+                                    Cerrar Sesión
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </nav>
+            )}
+            <main>
+                {content}
+            </main>
+        </div>
+    );
+};
+
+export default App;
